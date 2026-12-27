@@ -1,4 +1,6 @@
-<img src="docs/AppTunnel.png" width="96" height="96" alt="AppTunnel">
+<p align="center">
+  <img src="docs/AppTunnel.png" width="96" height="96" alt="AppTunnel">
+</p>
 
 # AppTunnel
 
