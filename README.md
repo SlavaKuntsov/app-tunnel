@@ -1,3 +1,5 @@
+<img src="docs/AppTunnel.png" width="96" height="96" alt="AppTunnel">
+
 # AppTunnel
 
 AppTunnel живёт в строке меню macOS. С ним можно открывать через Urban VPN только выбранные сайты в Chrome, переключать подключение ChatGPT и настраивать прокси для Telegram.

@@ -7,6 +7,7 @@ app="$PWD/.build/AppTunnel.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/ChromeBridge" "$bin/AppTunnel" "$bin/AppTunnelProbe" "$app/Contents/MacOS/"
 resources="$app/Contents/Resources"
+cp Resources/AppTunnel.icns "$resources/"
 mkdir -p "$resources/ChromeExtension"
 cp ChromeExtension/*.js ChromeExtension/manifest.json ChromeExtension/popup.html "$resources/ChromeExtension/"
 python3 Scripts/install_chrome.py --template > "$resources/ChromeHost.json"
@@ -16,6 +17,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>AppTunnel</string>
 <key>CFBundleName</key><string>AppTunnel</string>
+<key>CFBundleIconFile</key><string>AppTunnel.icns</string>
 <key>CFBundleIdentifier</key><string>local.apptunnel.menu</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>2</string>
