@@ -43,10 +43,7 @@ struct Panel: View {
                 }
                 Spacer()
                 if model.chrome == .offline {
-                    Button("Расширение") {
-                        let folder = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("ChromeExtension")
-                        NSWorkspace.shared.open(folder)
-                    }
+                    Button("Расширение", action: model.setupChrome)
                 } else {
                     Button(model.chrome == .system ? "Напрямую" : "Сбросить") {
                         Task { await model.selectChrome(model.chrome == .system ? .direct : .system) }

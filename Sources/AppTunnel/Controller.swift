@@ -86,6 +86,29 @@ final class Controller: ObservableObject {
         return child
     }
 
+    func setupChrome() {
+        guard let resources = Bundle.main.resourceURL,
+              let bridge = Bundle.main.url(forAuxiliaryExecutable: "ChromeBridge") else {
+            notice = "Проверьте установку AppTunnel."
+            return
+        }
+        do {
+            let template = try Data(contentsOf: resources.appendingPathComponent("ChromeHost.json"))
+            guard var host = try JSONSerialization.jsonObject(with: template) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            host["path"] = bridge.path
+            let folder = URL.applicationSupportDirectory.appendingPathComponent("Google/Chrome/NativeMessagingHosts")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: host, options: .prettyPrinted)
+            try data.write(to: folder.appendingPathComponent("local.apptunnel.chrome.json"), options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([resources.appendingPathComponent("ChromeExtension")])
+            notice = "Перетащите папку ChromeExtension в chrome://extensions в режиме разработчика."
+        } catch {
+            notice = "Не удалось настроить Chrome. " + error.localizedDescription
+        }
+    }
+
     func selectChrome(_ mode: Mode) async {
         guard !switching else { return }
         switching = true
