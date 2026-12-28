@@ -10,6 +10,6 @@ let package = Package(
         .target(name: "ChromeLink"),
         .executableTarget(name: "ChromeBridge", dependencies: ["ChromeLink"]),
         .executableTarget(name: "AppTunnel", dependencies: ["ChromeLink", "TunnelCore"]),
-        .testTarget(name: "AppTunnelProbeTests", dependencies: ["AppTunnelProbe", "TunnelCore"])
+        .testTarget(name: "AppTunnelProbeTests", dependencies: ["AppTunnelProbe", "TunnelCore", "AppTunnel"])
     ]
 )

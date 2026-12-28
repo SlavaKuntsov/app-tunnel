@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Panel: View {
     @ObservedObject var model: Controller
@@ -53,30 +54,32 @@ struct Panel: View {
                     })).toggleStyle(.switch).disabled(model.chrome == .blocked)
                 }
             }.disabled(model.switching)
-            ForEach(model.apps, id: \.bundleID) { app in
-                Divider()
-                HStack {
-                    Image(systemName: app.icon).foregroundStyle(.teal).frame(width: 26)
-                    VStack(alignment: .leading) {
-                        Text(app.name).bold()
-                        Text(app.managed ? (app.route.isEmpty ? "Прокси остановлен" : "Новые соединения · " + app.route) :
-                             app.running ? "Запущен без AppTunnel" : "Основной профиль").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if app.managed {
-                        Toggle("VPN", isOn: Binding(get: { app.route.hasPrefix("utun") }, set: { enabled in
-                            Task { await model.setRoute(for: app, vpn: enabled) }
-                        })).toggleStyle(.switch)
-                    } else {
-                        Button(app.running ? "Показать окно" : "Запустить с VPN") {
-                            Task { await model.open(app) }
+            Divider()
+            HStack {
+                Text("Приложения").font(.headline)
+                Spacer()
+                Button("Добавить", systemImage: "plus") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.applicationBundle]
+                    panel.directoryURL = URL(fileURLWithPath: "/Applications")
+                    panel.prompt = "Добавить"
+                    if panel.runModal() == .OK, let url = panel.url { model.addApp(url) }
+                }
+            }
+            if model.apps.isEmpty {
+                Text("Добавьте приложение и выберите режим запуска.").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.apps, id: \.bundleID) { app in
+                            appRow(app).frame(height: 48)
                         }
                     }
-                }.disabled(app.busy)
+                }.frame(height: CGFloat(min(model.apps.count, 3)) * 48)
             }
             Divider()
             row("Telegram", icon: "paperplane", online: state.telegram, action: "Настроить", run: model.openTelegram)
-            Text("Запускайте ChatGPT и OpenCode из AppTunnel. Открытые соединения сохраняют прежний маршрут. Звонки, DNS и IPv6 могут идти другим путём.")
+            Text("Запускайте приложения кнопкой ▶. Режим действует на новые соединения. Приложение может игнорировать прокси.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.notice.isEmpty {
                 Text(model.notice).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -94,6 +97,35 @@ struct Panel: View {
         } message: {
             Text("До остановки сеанса сайты могут видеть IP провайдера. Это затронет и уже открытые приложения. Через VPN пойдут подключения к локальному прокси. macOS запросит права администратора.")
         }
+    }
+
+    private func appRow(_ app: DesktopApp) -> some View {
+        HStack(spacing: 10) {
+            Image(nsImage: app.icon).resizable().frame(width: 28, height: 28)
+            VStack(alignment: .leading) {
+                Text(app.name).bold().lineLimit(1).help(app.choice.url.path)
+                Text(app.managed ? (app.route.isEmpty ? "Прокси остановлен" : "Прокси · " + app.route) :
+                     app.running ? "Вне AppTunnel · ⌘Q" : "Режим запуска")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if !app.managed || app.route.isEmpty {
+                Button {
+                    Task { await model.open(app) }
+                } label: {
+                    Image(systemName: app.running && !app.managed ? "macwindow" : "play.fill")
+                }.help(app.running && !app.managed ? "Показать окно" : "Запустить прокси и приложение")
+            }
+            Toggle("VPN", isOn: Binding(get: { app.choice.vpn }, set: { enabled in
+                Task { await model.toggle(app, vpn: enabled) }
+            })).toggleStyle(.switch)
+            Button {
+                model.removeApp(app)
+            } label: {
+                Image(systemName: "xmark").frame(width: 20, height: 24)
+            }.buttonStyle(.borderless).disabled(app.managed)
+                .help(app.managed ? "Сначала завершите приложение через ⌘Q" : "Убрать из списка")
+        }.disabled(app.busy || (app.server != nil && app.route.isEmpty))
     }
 
     private func row(_ title: String, icon: String, online: Bool, action: String, run: @escaping () -> Void) -> some View {

@@ -60,12 +60,37 @@ struct Snapshot: Sendable {
     }
 }
 
+struct AppChoice: Codable {
+    let url: URL
+    let bundleID: String
+    var vpn = true
+
+    func launchArguments(port: UInt16) -> [String] {
+        let frameworks = url.appendingPathComponent("Contents/Frameworks")
+        let chromium = ["Electron Framework", "Chromium Framework", "Google Chrome Framework"]
+        guard bundleID == "com.openai.codex" || chromium.contains(where: {
+            FileManager.default.fileExists(atPath: frameworks.appendingPathComponent("\($0).framework").path)
+        }) else { return [] }
+        return ["--proxy-server=socks5://127.0.0.1:\(port)", "--disable-quic"]
+    }
+
+    init?(_ url: URL) {
+        guard url.isFileURL, url.pathExtension.lowercased() == "app",
+              let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !id.isEmpty,
+              let executable = bundle.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        self.url = url
+        bundleID = id
+    }
+}
+
 @MainActor @Observable
 final class DesktopApp {
     let name: String
-    let bundleID: String
-    let icon: String
-    let port: NWEndpoint.Port
+    var choice: AppChoice
+    var bundleID: String { choice.bundleID }
+    let icon: NSImage
+    var port: NWEndpoint.Port = .any
     var server: SocksServer?
     var process: Process?
     var route = ""
@@ -76,16 +101,16 @@ final class DesktopApp {
         NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
     }
 
-    init(_ name: String, bundleID: String, icon: String, port: NWEndpoint.Port) {
-        self.name = name
-        self.bundleID = bundleID
-        self.icon = icon
-        self.port = port
+    init(_ choice: AppChoice) {
+        self.choice = choice
+        name = choice.url.deletingPathExtension().lastPathComponent
+        icon = NSWorkspace.shared.icon(forFile: choice.url.path)
     }
 
     func stop() {
         server?.stop()
         server = nil
+        if !managed { port = .any }
         route = ""
     }
 }
@@ -189,10 +214,72 @@ final class Controller: ObservableObject {
     @Published var proxy: Process?
     @Published var session: Process?
     private var bound = ""
-    let apps = [
-        DesktopApp("ChatGPT", bundleID: "com.openai.codex", icon: "bubble.left.and.bubble.right", port: 19854),
-        DesktopApp("OpenCode", bundleID: "ai.opencode.desktop", icon: "terminal", port: 19855)
-    ]
+    @Published private(set) var apps: [DesktopApp] = []
+    private let defaults: UserDefaults
+    private let appsKey = "desktopApps.v1"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: appsKey) {
+            do {
+                for choice in try JSONDecoder().decode([AppChoice].self, from: data) {
+                    apps.append(DesktopApp(choice))
+                }
+            } catch {
+                notice = "Не удалось прочитать список приложений."
+            }
+        } else {
+            for id in ["com.openai.codex", "ai.opencode.desktop"] {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id),
+                   let choice = AppChoice(url), choice.bundleID == id { apps.append(DesktopApp(choice)) }
+            }
+        }
+    }
+
+    private func saveApps() {
+        do {
+            defaults.set(try JSONEncoder().encode(apps.map(\.choice)), forKey: appsKey)
+        } catch {
+            notice = "Не удалось сохранить список приложений."
+        }
+    }
+
+    func addApp(_ url: URL) {
+        guard let choice = AppChoice(url) else {
+            notice = "Выберите исполняемое приложение macOS."
+            return
+        }
+        switch choice.bundleID {
+        case "local.apptunnel.menu": notice = "AppTunnel нельзя добавить в список."
+        case "com.google.Chrome": notice = "Для Chrome используйте строку расширения."
+        case "com.tdesktop.Telegram", "ru.keepcoder.Telegram": notice = "Для Telegram используйте «Настроить»."
+        default:
+            guard !apps.contains(where: { $0.bundleID == choice.bundleID }) else {
+                notice = "Приложение уже в списке."
+                return
+            }
+            notice = ""
+            apps.append(DesktopApp(choice))
+            saveApps()
+        }
+    }
+
+    func removeApp(_ app: DesktopApp) {
+        guard !app.managed, !app.busy, app.server == nil else { return }
+        apps.removeAll { $0 === app }
+        notice = ""
+        saveApps()
+    }
+
+    func toggle(_ app: DesktopApp, vpn: Bool) async {
+        if app.managed {
+            await setRoute(for: app, vpn: vpn)
+        } else {
+            app.choice.vpn = vpn
+            saveApps()
+        }
+    }
+
     private var stopping = false
     var active: Bool { session != nil && state.direct && state.scoped && state.ready }
     var running: Bool { proxy != nil || session != nil || directProxy != nil || apps.contains { $0.server != nil } }
@@ -276,16 +363,16 @@ final class Controller: ObservableObject {
     }
 
     func open(_ app: DesktopApp) async {
-        if let instance = app.instance {
+        if !app.managed, let instance = app.instance {
             instance.activate()
-            if !app.managed { notice = "Завершите \(app.name) через ⌘Q и запустите его из AppTunnel." }
+            notice = "Завершите \(app.name) через ⌘Q и запустите его из AppTunnel."
             return
         }
-        await setRoute(for: app, vpn: true)
+        await setRoute(for: app, vpn: app.choice.vpn)
     }
 
-    func setRoute(for app: DesktopApp, vpn: Bool) async {
-        guard !app.busy else { return }
+    private func setRoute(for app: DesktopApp, vpn: Bool) async {
+        guard apps.contains(where: { $0 === app }), !app.busy else { return }
         app.busy = true
         defer { app.busy = false }
         let name = vpn ? state.vpn : "en0"
@@ -298,6 +385,8 @@ final class Controller: ObservableObject {
                 guard !app.route.isEmpty else { return }
                 server.route(to: nic)
                 app.route = name
+                app.choice.vpn = vpn
+                saveApps()
                 notice = "Новый маршрут действует для новых соединений \(app.name)."
                 return
             }
@@ -308,11 +397,19 @@ final class Controller: ObservableObject {
                     guard let self, let app, let server, app.server === server else { return }
                     switch status {
                     case .ready:
+                        guard let port = server.port else {
+                            app.stop()
+                            self.notice = "Не удалось определить порт прокси."
+                            return
+                        }
+                        app.port = port
                         app.route = name
+                        app.choice.vpn = vpn
+                        self.saveApps()
                         self.launch(app)
                     case .failed, .waiting:
                         app.stop()
-                        self.notice = "Порт \(app.port.rawValue) недоступен."
+                        self.notice = "Не удалось открыть порт прокси для \(app.name)."
                     default: break
                     }
                 }
@@ -327,16 +424,20 @@ final class Controller: ObservableObject {
             notice = "Сначала завершите \(app.name) через ⌘Q."
             return
         }
-        let child = tool("/Applications/\(app.name).app/Contents/MacOS/\(app.name)", [
-            "--proxy-server=socks5://127.0.0.1:\(app.port.rawValue)", "--disable-quic"
-        ])
+        guard let bundle = Bundle(url: app.choice.url), bundle.bundleIdentifier == app.bundleID,
+              let executable = bundle.executableURL else {
+            app.stop()
+            notice = "Не удалось найти \(app.name). Удалите запись и добавьте приложение заново."
+            return
+        }
+        let child = tool(executable.path, app.choice.launchArguments(port: app.port.rawValue))
         var env = ProcessInfo.processInfo.environment
         env["HTTPS_PROXY"] = "http://127.0.0.1:\(app.port.rawValue)"
         env["ALL_PROXY"] = "socks5h://127.0.0.1:\(app.port.rawValue)"
         env["NO_PROXY"] = "localhost,127.0.0.1,::1"
         child.environment = env
-        child.terminationHandler = { process in
-            Task { @MainActor [weak app] in
+        child.terminationHandler = { [weak app] process in
+            Task { @MainActor in
                 guard let app, app.process === process else { return }
                 app.process = nil
                 app.stop()
@@ -345,10 +446,10 @@ final class Controller: ObservableObject {
         do {
             try child.run()
             app.process = child
-            notice = "Запущен обычный профиль \(app.name). Оставьте AppTunnel работающим."
+            notice = "Запущено приложение \(app.name). Оставьте AppTunnel работающим."
         } catch {
             app.stop()
-            notice = "Не удалось открыть /Applications/\(app.name).app."
+            notice = "Не удалось открыть \(app.name)."
         }
     }
 

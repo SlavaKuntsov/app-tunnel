@@ -16,6 +16,7 @@ public func interfaces() async throws -> [NWInterface] {
 // Listener and session callbacks run exclusively on the main dispatch queue.
 public final class SocksServer: @unchecked Sendable {
     private let listener: NWListener
+    public var port: NWEndpoint.Port? { listener.port }
     private var interface: NWInterface
     private let allowConnect: Bool
     private var sessions: [UUID: Session] = [:]
