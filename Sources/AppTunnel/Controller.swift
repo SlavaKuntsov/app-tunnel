@@ -65,6 +65,15 @@ struct AppChoice: Codable {
     let bundleID: String
     var vpn = true
 
+    func launchArguments(port: UInt16) -> [String] {
+        let frameworks = url.appendingPathComponent("Contents/Frameworks")
+        let chromium = ["Electron Framework", "Chromium Framework", "Google Chrome Framework"]
+        guard bundleID == "com.openai.codex" || chromium.contains(where: {
+            FileManager.default.fileExists(atPath: frameworks.appendingPathComponent("\($0).framework").path)
+        }) else { return [] }
+        return ["--proxy-server=socks5://127.0.0.1:\(port)", "--disable-quic"]
+    }
+
     init?(_ url: URL) {
         guard url.isFileURL, url.pathExtension.lowercased() == "app",
               let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !id.isEmpty,
@@ -421,9 +430,7 @@ final class Controller: ObservableObject {
             notice = "Не удалось найти \(app.name). Удалите запись и добавьте приложение заново."
             return
         }
-        let child = tool(executable.path, [
-            "--proxy-server=socks5://127.0.0.1:\(app.port.rawValue)", "--disable-quic"
-        ])
+        let child = tool(executable.path, app.choice.launchArguments(port: app.port.rawValue))
         var env = ProcessInfo.processInfo.environment
         env["HTTPS_PROXY"] = "http://127.0.0.1:\(app.port.rawValue)"
         env["ALL_PROXY"] = "socks5h://127.0.0.1:\(app.port.rawValue)"

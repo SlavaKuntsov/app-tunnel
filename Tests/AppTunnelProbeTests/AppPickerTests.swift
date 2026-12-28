@@ -27,3 +27,15 @@ import Testing
     for app in restored.apps { restored.removeApp(app) }
     #expect(Controller(defaults: defaults).apps.isEmpty)
 }
+
+@Test func chromiumFlagsAreLimitedToCompatibleApps() throws {
+    let editor = try #require(AppChoice(URL(fileURLWithPath: "/System/Applications/TextEdit.app")))
+    #expect(editor.launchArguments(port: 19854).isEmpty)
+    for name in ["Ghostty", "ChatGPT", "OpenCode"] {
+        let url = URL(fileURLWithPath: "/Applications/\(name).app")
+        guard FileManager.default.fileExists(atPath: url.path) else { continue }
+        let app = try #require(AppChoice(url))
+        let expected = name == "Ghostty" ? [] : ["--proxy-server=socks5://127.0.0.1:19854", "--disable-quic"]
+        #expect(app.launchArguments(port: 19854) == expected)
+    }
+}
