@@ -8,7 +8,7 @@ AppTunnel живёт в строке меню macOS. С ним можно отк
 
 Например, если VPN нужен для двух сайтов, добавьте их в список Chrome. Остальные сайты этого профиля будут открываться напрямую. Менять настройки сети всего Mac для этого не нужно.
 
-**[Скачать AppTunnel для macOS](https://github.com/SlavaKuntsov/AppTunnel/releases/latest)** · [Настройка Chrome](#chrome) · [Диагностика](docs/diagnostics.md)
+**[Скачать AppTunnel для macOS](https://github.com/SlavaKuntsov/app-tunnel/releases/latest)** · [Настройка Chrome](#chrome) · [Диагностика](docs/diagnostics.md)
 
 ## Установка
 
