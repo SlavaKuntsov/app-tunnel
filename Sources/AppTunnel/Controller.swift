@@ -60,6 +60,36 @@ struct Snapshot: Sendable {
     }
 }
 
+@MainActor @Observable
+final class DesktopApp {
+    let name: String
+    let bundleID: String
+    let icon: String
+    let port: NWEndpoint.Port
+    var server: SocksServer?
+    var process: Process?
+    var route = ""
+    var busy = false
+    var running = false
+    var managed: Bool { process?.isRunning == true }
+    var instance: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+    }
+
+    init(_ name: String, bundleID: String, icon: String, port: NWEndpoint.Port) {
+        self.name = name
+        self.bundleID = bundleID
+        self.icon = icon
+        self.port = port
+    }
+
+    func stop() {
+        server?.stop()
+        server = nil
+        route = ""
+    }
+}
+
 @MainActor
 final class Controller: ObservableObject {
     @Published var chrome = Mode.offline
@@ -159,15 +189,13 @@ final class Controller: ObservableObject {
     @Published var proxy: Process?
     @Published var session: Process?
     private var bound = ""
-    private var chatServer: SocksServer?
-    private var chatApp: Process?
-    @Published var chatRoute = ""
-    @Published var chatBusy = false
-    @Published var chatRunning = false
-    var managedChat: Bool { chatApp?.isRunning == true }
+    let apps = [
+        DesktopApp("ChatGPT", bundleID: "com.openai.codex", icon: "bubble.left.and.bubble.right", port: 19854),
+        DesktopApp("OpenCode", bundleID: "ai.opencode.desktop", icon: "terminal", port: 19855)
+    ]
     private var stopping = false
     var active: Bool { session != nil && state.direct && state.scoped && state.ready }
-    var running: Bool { proxy != nil || session != nil || directProxy != nil || chatServer != nil }
+    var running: Bool { proxy != nil || session != nil || directProxy != nil || apps.contains { $0.server != nil } }
 
     func refresh() async {
         chrome = Link.read("status", fallback: .offline)
@@ -177,10 +205,12 @@ final class Controller: ObservableObject {
             let next = try await Task.detached { try Snapshot.read(pid: pid) }.value
             guard pid == proxy?.processIdentifier else { return }
             state = next
-            chatRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").isEmpty
-            if !chatRoute.isEmpty && chatRoute != "en0" && chatRoute != next.vpn {
-                stopChat()
-                notice = "Интерфейс VPN изменился. Повторно включите прокси ChatGPT."
+            for app in apps {
+                app.running = app.instance != nil
+                if !app.route.isEmpty && app.route != "en0" && app.route != next.vpn {
+                    app.stop()
+                    notice = "Интерфейс VPN изменился. Повторно включите прокси \(app.name)."
+                }
             }
             if pid != nil && (next.vpn != bound || !next.ready) {
                 stop()
@@ -241,89 +271,84 @@ final class Controller: ObservableObject {
         if let proxy, proxy.isRunning { proxy.terminate() }
         proxy = nil
         state.ready = false
-        stopChat()
+        for app in apps { app.stop() }
         state.telegram = false
     }
 
-    private func stopChat() {
-        chatServer?.stop()
-        chatServer = nil
-        chatRoute = ""
-    }
-
-    func openChat() async {
-        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first {
-            app.activate()
-            if !managedChat { notice = "Завершите ChatGPT через ⌘Q и запустите его из AppTunnel." }
+    func open(_ app: DesktopApp) async {
+        if let instance = app.instance {
+            instance.activate()
+            if !app.managed { notice = "Завершите \(app.name) через ⌘Q и запустите его из AppTunnel." }
             return
         }
-        await setChat(vpn: true)
+        await setRoute(for: app, vpn: true)
     }
 
-    func setChat(vpn: Bool) async {
-        guard !chatBusy else { return }
-        chatBusy = true
-        defer { chatBusy = false }
+    func setRoute(for app: DesktopApp, vpn: Bool) async {
+        guard !app.busy else { return }
+        app.busy = true
+        defer { app.busy = false }
         let name = vpn ? state.vpn : "en0"
         do {
             guard let nic = try await interfaces().first(where: { $0.name == name }) else {
                 notice = "Нужный интерфейс недоступен. Проверьте Urban VPN и Wi-Fi."
                 return
             }
-            if let chatServer {
-                chatServer.route(to: nic)
-                chatRoute = name
-                notice = "Новый маршрут действует для новых соединений ChatGPT."
+            if let server = app.server {
+                guard !app.route.isEmpty else { return }
+                server.route(to: nic)
+                app.route = name
+                notice = "Новый маршрут действует для новых соединений \(app.name)."
                 return
             }
-            let server = try SocksServer(interface: nic, port: 19854, allowConnect: true)
-            chatServer = server
-            server.start { [weak self, weak server] status in
+            let server = try SocksServer(interface: nic, port: app.port, allowConnect: true)
+            app.server = server
+            server.start { [weak self, weak server, weak app] status in
                 Task { @MainActor in
-                    guard let self, let server, self.chatServer === server else { return }
+                    guard let self, let app, let server, app.server === server else { return }
                     switch status {
                     case .ready:
-                        self.chatRoute = name
-                        self.launchChat()
+                        app.route = name
+                        self.launch(app)
                     case .failed, .waiting:
-                        self.stopChat()
-                        self.notice = "Порт 19854 недоступен."
+                        app.stop()
+                        self.notice = "Порт \(app.port.rawValue) недоступен."
                     default: break
                     }
                 }
             }
-        } catch { notice = "Не удалось открыть прокси ChatGPT." }
+        } catch { notice = "Не удалось открыть прокси \(app.name)." }
     }
 
-    private func launchChat() {
-        if managedChat { return }
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").isEmpty else {
-            stopChat()
-            notice = "Сначала завершите ChatGPT через ⌘Q."
+    private func launch(_ app: DesktopApp) {
+        if app.managed { return }
+        guard app.instance == nil else {
+            app.stop()
+            notice = "Сначала завершите \(app.name) через ⌘Q."
             return
         }
-        let child = tool("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", [
-            "--proxy-server=socks5://127.0.0.1:19854", "--disable-quic"
+        let child = tool("/Applications/\(app.name).app/Contents/MacOS/\(app.name)", [
+            "--proxy-server=socks5://127.0.0.1:\(app.port.rawValue)", "--disable-quic"
         ])
         var env = ProcessInfo.processInfo.environment
-        env["HTTPS_PROXY"] = "http://127.0.0.1:19854"
-        env["ALL_PROXY"] = "socks5h://127.0.0.1:19854"
+        env["HTTPS_PROXY"] = "http://127.0.0.1:\(app.port.rawValue)"
+        env["ALL_PROXY"] = "socks5h://127.0.0.1:\(app.port.rawValue)"
         env["NO_PROXY"] = "localhost,127.0.0.1,::1"
         child.environment = env
         child.terminationHandler = { process in
-            Task { @MainActor [weak self] in
-                guard let self, self.chatApp === process else { return }
-                self.chatApp = nil
-                self.stopChat()
+            Task { @MainActor [weak app] in
+                guard let app, app.process === process else { return }
+                app.process = nil
+                app.stop()
             }
         }
         do {
             try child.run()
-            chatApp = child
-            notice = "Запущен обычный профиль ChatGPT. Оставьте AppTunnel работающим."
+            app.process = child
+            notice = "Запущен обычный профиль \(app.name). Оставьте AppTunnel работающим."
         } catch {
-            stopChat()
-            notice = "Не удалось открыть /Applications/ChatGPT.app."
+            app.stop()
+            notice = "Не удалось открыть /Applications/\(app.name).app."
         }
     }
 

@@ -53,28 +53,30 @@ struct Panel: View {
                     })).toggleStyle(.switch).disabled(model.chrome == .blocked)
                 }
             }.disabled(model.switching)
-            Divider()
-            HStack {
-                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.teal).frame(width: 26)
-                VStack(alignment: .leading) {
-                    Text("ChatGPT").bold()
-                    Text(model.managedChat ? (model.chatRoute.isEmpty ? "Прокси остановлен" : "Новые соединения · " + model.chatRoute) :
-                         model.chatRunning ? "Запущен без AppTunnel" : "Основной профиль").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if model.managedChat {
-                    Toggle("VPN", isOn: Binding(get: { model.chatRoute.hasPrefix("utun") }, set: { enabled in
-                        Task { await model.setChat(vpn: enabled) }
-                    })).toggleStyle(.switch)
-                } else {
-                    Button(model.chatRunning ? "Показать окно" : "Запустить с VPN") {
-                        Task { await model.openChat() }
+            ForEach(model.apps, id: \.bundleID) { app in
+                Divider()
+                HStack {
+                    Image(systemName: app.icon).foregroundStyle(.teal).frame(width: 26)
+                    VStack(alignment: .leading) {
+                        Text(app.name).bold()
+                        Text(app.managed ? (app.route.isEmpty ? "Прокси остановлен" : "Новые соединения · " + app.route) :
+                             app.running ? "Запущен без AppTunnel" : "Основной профиль").font(.caption).foregroundStyle(.secondary)
                     }
-                }
-            }.disabled(model.chatBusy)
+                    Spacer()
+                    if app.managed {
+                        Toggle("VPN", isOn: Binding(get: { app.route.hasPrefix("utun") }, set: { enabled in
+                            Task { await model.setRoute(for: app, vpn: enabled) }
+                        })).toggleStyle(.switch)
+                    } else {
+                        Button(app.running ? "Показать окно" : "Запустить с VPN") {
+                            Task { await model.open(app) }
+                        }
+                    }
+                }.disabled(app.busy)
+            }
             Divider()
             row("Telegram", icon: "paperplane", online: state.telegram, action: "Настроить", run: model.openTelegram)
-            Text("Для переключения запустите ChatGPT из AppTunnel. Открытые соединения сохраняют прежний маршрут. Звонки, DNS и IPv6 могут идти другим путём.")
+            Text("Запускайте ChatGPT и OpenCode из AppTunnel. Открытые соединения сохраняют прежний маршрут. Звонки, DNS и IPv6 могут идти другим путём.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.notice.isEmpty {
                 Text(model.notice).font(.callout).fixedSize(horizontal: false, vertical: true)

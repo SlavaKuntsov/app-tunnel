@@ -1,4 +1,4 @@
-"""Run a separate ChatGPT profile and count connections without recording endpoints."""
+"""Run a separate desktop app profile and count connections without recording endpoints."""
 import argparse
 import contextlib
 import csv
@@ -11,7 +11,7 @@ from pathlib import Path
 from check_routes import live, simulate
 from check_telegram import ROOT, proxy, urban
 
-APP = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+CLIENTS = {"ChatGPT": "Codex (Aperitif)", "OpenCode": "OpenCode Helper"}
 
 
 def descendants(pid):
@@ -26,14 +26,14 @@ def descendants(pid):
 
 
 @contextlib.contextmanager
-def isolated(port):
+def isolated(port, app):
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as root:
         profile = Path(root) / "profile"
         env = {k: os.environ[k] for k in ("PATH", "USER", "LANG", "TMPDIR") if k in os.environ}
         env.update(HOME=root, CFFIXED_USER_HOME=root, CODEX_HOME=root + "/.codex",
                    HTTPS_PROXY=f"http://127.0.0.1:{port}",
                    ALL_PROXY=f"socks5h://127.0.0.1:{port}", NO_PROXY="localhost,127.0.0.1,::1")
-        args = [APP, f"--user-data-dir={profile}", f"--proxy-server=socks5://127.0.0.1:{port}",
+        args = [f"/Applications/{app}.app/Contents/MacOS/{app}", f"--user-data-dir={profile}", f"--proxy-server=socks5://127.0.0.1:{port}",
                 "--disable-quic", "--no-first-run"]
         with sp.Popen(args, env=env, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as child:
             try:
@@ -46,7 +46,7 @@ def isolated(port):
 
 def observe(child, port):
     if child.poll() is not None:
-        raise RuntimeError("Отдельный процесс ChatGPT завершился")
+        raise RuntimeError("Отдельный процесс приложения завершился")
     pids = ",".join(map(str, descendants(child.pid)))
     result = sp.run(["/usr/sbin/lsof", "-nP", "-a", "-p", pids, "-iTCP", "-sTCP:ESTABLISHED", "-Fpcn"],
                     capture_output=True, text=True)
@@ -67,8 +67,8 @@ def observe(child, port):
     return proxied, outside
 
 
-def check(vpn):
-    with proxy(vpn, "chat") as port, isolated(port) as child:
+def check(vpn, app):
+    with proxy(vpn, "chat") as port, isolated(port, app) as child:
         owner = sp.check_output(["/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
                                 text=True).strip()
         if not owner.isdigit():
@@ -85,20 +85,22 @@ def check(vpn):
         print("Клиенты прокси:", sorted(seen), flush=True)
         print("Внешние TCP в обход прокси:", sorted(external), flush=True)
         print("Интерфейсы прокси:", sorted({r[1] for r in rows}), flush=True)
-        if external or "Codex (Aperitif)" not in seen:
-            raise RuntimeError("Не подтверждена привязка ChatGPT к прокси")
+        if external or CLIENTS[app] not in seen:
+            raise RuntimeError(f"Не подтверждена привязка {app} к прокси")
         if any(r[1] not in ("lo0", vpn) for r in rows) or not any(
                 r[1] == vpn and int(r[2]) > 0 and int(r[3]) > 0 for r in rows):
             raise RuntimeError("Не подтверждён обмен через VPN")
-        print(f"ChatGPT → прокси → {vpn}, подтверждён двусторонний TCP.", flush=True)
+        print(f"{app} → прокси → {vpn}, подтверждён двусторонний TCP.", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="На 30 секунд изменить маршруты IPv4")
-    if parser.parse_args().live:
+    parser.add_argument("--app", choices=CLIENTS, default="ChatGPT")
+    args = parser.parse_args()
+    if args.live:
         simulate()
-        live(check)
+        live(lambda vpn: check(vpn, args.app))
     else:
         sp.run(["swift", "build"], cwd=ROOT, check=True)
-        check(urban())
+        check(urban(), args.app)
