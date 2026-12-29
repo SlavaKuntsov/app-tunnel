@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AppTunnel",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Управление прокси Chrome из AppTunnel для macOS.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtiqjCh3XhnM6cE/cOFeOAeOH9RdfQwxy/gDAnu57dcxmOsKH4h4snXdcHihvTs7lkZMtSiqa6MQZBCz/0m86v5ii06ZEXTqYZj7B89qOH+3NQ/TCGrOKUXPjKBmisGuw8xoyj8dKdg17I1+Jlmwswj8+moC49ag0UaDl2J5VfiOb0oiwuo9mW/SY7+9AxyThEX3h3qWe6Nm5qB/GLPx0vAVXuzqL7LEczrV7qb90JJMIlh11NxZ0X9yiEMJWFPONrkKMX+uKY0C1lfGztQFVGmBascXh8g1yDChMAUKhsrO7ott375bpFFr0KzUvi/P7puCH9bLNFogLCDbCv56rdQIDAQAB",
   "permissions": [

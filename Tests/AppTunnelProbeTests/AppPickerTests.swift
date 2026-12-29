@@ -39,3 +39,23 @@ import Testing
         #expect(app.launchArguments(port: 19854) == expected)
     }
 }
+
+@Test @MainActor func selectedModeRequiresConfirmedRoutes() {
+    let model = Controller()
+    #expect(!model.canStartSelected)
+    model.state.vpn = "utun5"
+    model.state.vpnDefault = true
+    #expect(model.canStartSelected)
+    #expect(model.modeTitle == "Системный VPN")
+    model.session = Process()
+    model.state.ready = true
+    model.state.direct = true
+    #expect(!model.active)
+    #expect(!model.canStartSelected)
+    model.state.scoped = true
+    #expect(model.active)
+    #expect(model.modeTitle == "VPN только для выбранных")
+    model.session = nil
+    #expect(!model.canStartSelected)
+    #expect(model.modeTitle == "Проверьте маршруты IPv4")
+}

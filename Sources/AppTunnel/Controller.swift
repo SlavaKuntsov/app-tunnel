@@ -26,6 +26,7 @@ private func output(_ path: String, _ arguments: [String]) throws -> String {
 
 struct Snapshot: Sendable {
     var vpn = ""
+    var vpnDefault = false
     var direct = false
     var scoped = false
     var ready = false
@@ -40,9 +41,11 @@ struct Snapshot: Sendable {
             state.vpn = String(name)
         }
         let rows = try output("/usr/sbin/netstat", ["-rn", "-f", "inet"]).split(separator: "\n")
-            .map { $0.split(separator: " ") }.filter { $0.count >= 4 && $0[0].hasSuffix("/1") }
-        state.direct = rows.filter { $0[3] == "en0" && !$0[2].contains("I") }.count == 2
-        state.scoped = rows.filter { $0[3] == state.vpn && $0[2].contains("I") }.count == 2
+            .map { $0.split(separator: " ") }.filter { $0.count >= 4 }
+        state.vpnDefault = rows.contains { $0[0] == "default" && $0[3] == state.vpn && !$0[2].contains("I") }
+        let prefixes = rows.filter { $0[0].hasSuffix("/1") }
+        state.direct = prefixes.filter { $0[3] == "en0" && !$0[2].contains("I") }.count == 2
+        state.scoped = prefixes.filter { $0[3] == state.vpn && $0[2].contains("I") }.count == 2
         if let pid {
             let sockets = try output("/usr/sbin/lsof", ["-nP", "-iTCP:19851", "-Fpcn"])
             var command = ""
@@ -208,7 +211,89 @@ final class Controller: ObservableObject {
         stopDirect()
     }
 
-    @Published var confirm = false
+    @Published private(set) var wholeMac = false
+    @Published private(set) var changingMode = false
+    private var attemptedVPN = ""
+    private var previousChrome: Mode?
+    private var routeLifetime: Process?
+
+    var canStartSelected: Bool {
+        state.vpnDefault && !state.direct && !state.scoped && session == nil && !changingMode
+    }
+
+    var modeTitle: String {
+        if active && !wholeMac { return "VPN только для выбранных" }
+        if session != nil || changingMode { return "Переключение режима…" }
+        if state.direct || state.scoped { return "Проверьте маршруты IPv4" }
+        return state.vpnDefault ? (wholeMac ? "VPN для всего Mac" : "Системный VPN") : "Системные настройки"
+    }
+
+    func applyDefaultMode() async {
+        if state.vpn.isEmpty { attemptedVPN = ""; return }
+        guard !wholeMac, canStartSelected, attemptedVPN != state.vpn else { return }
+        attemptedVPN = state.vpn
+        await start(split: true)
+    }
+
+    func useWholeMac() async {
+        guard active, !changingMode, !switching, !apps.contains(where: { $0.busy }) else { return }
+        changingMode = true
+        defer { changingMode = false }
+        do {
+            guard let vpn = try await interfaces().first(where: { $0.name == bound }), active else {
+                notice = "Проверьте Urban VPN."
+                return
+            }
+            if chrome == .direct || chrome == .vpn {
+                let saved = chrome
+                try Link.write("request", .system)
+                for _ in 0..<20 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    chrome = Link.read("status", fallback: .offline)
+                    if chrome == .system { break }
+                }
+                guard chrome == .system, active else {
+                    try Link.write("request", saved)
+                    notice = "Chrome не подтвердил смену режима."
+                    return
+                }
+                previousChrome = saved
+            }
+            for app in apps where app.server != nil {
+                app.server?.route(to: vpn)
+                app.route = bound
+            }
+            wholeMac = true
+            stopping = true
+            notice = ""
+            endRoutes()
+        } catch { notice = "Не удалось переключить приложения на VPN." }
+    }
+
+    private func restoreChoices() async {
+        guard wholeMac, active, !changingMode else { return }
+        changingMode = true
+        defer { changingMode = false }
+        do {
+            guard let direct = try await interfaces().first(where: { $0.name == "en0" }), active else {
+                notice = "Не удалось восстановить прямое подключение."
+                return
+            }
+            if let previousChrome { try Link.write("request", previousChrome) }
+            previousChrome = nil
+            for app in apps where app.server != nil && !app.choice.vpn {
+                app.server?.route(to: direct)
+                app.route = "en0"
+            }
+            wholeMac = false
+        } catch { notice = "Не удалось восстановить настройки приложений." }
+    }
+
+    private func endRoutes() {
+        if let routeLifetime, routeLifetime.isRunning { routeLifetime.terminate() }
+        routeLifetime = nil
+    }
+
     @Published var state = Snapshot()
     @Published var notice = ""
     @Published var proxy: Process?
@@ -282,7 +367,6 @@ final class Controller: ObservableObject {
 
     private var stopping = false
     var active: Bool { session != nil && state.direct && state.scoped && state.ready }
-    var running: Bool { proxy != nil || session != nil || directProxy != nil || apps.contains { $0.server != nil } }
 
     func refresh() async {
         chrome = Link.read("status", fallback: .offline)
@@ -302,6 +386,8 @@ final class Controller: ObservableObject {
             if pid != nil && (next.vpn != bound || !next.ready) {
                 stop()
                 notice = "Проверьте Urban VPN и порт 19851."
+            } else if !stopping {
+                await restoreChoices()
             }
         } catch {
             guard pid == proxy?.processIdentifier else { return }
@@ -312,6 +398,9 @@ final class Controller: ObservableObject {
     }
 
     func start(split: Bool) async {
+        guard !changingMode, !split || canStartSelected else { return }
+        changingMode = true
+        defer { changingMode = false }
         guard session == nil, !state.vpn.isEmpty, !state.direct else { return }
         do {
             notice = ""
@@ -331,9 +420,15 @@ final class Controller: ObservableObject {
                 do shell script cmd with administrator privileges
             end run
             """
-            let job = tool("/usr/bin/osascript", ["-e", auth, script, String(getpid()), String(proxy.processIdentifier), bound])
+            // Keep the VPN proxy alive for Telegram while the privileged helper rolls back.
+            let lifetime = tool("/bin/cat", [])
+            lifetime.standardInput = Pipe()
+            try lifetime.run()
+            routeLifetime = lifetime
+            let job = tool("/usr/bin/osascript", ["-e", auth, script, String(getpid()), String(lifetime.processIdentifier), bound])
             job.terminationHandler = { process in
                 Task { @MainActor in
+                    self.endRoutes()
                     self.session = nil
                     await self.refresh()
                     if self.state.direct || self.state.scoped {
@@ -348,12 +443,16 @@ final class Controller: ObservableObject {
             try job.run()
             session = job
         } catch {
+            endRoutes()
             notice = "Не удалось запустить AppTunnel. Проверьте сборку и подключение."
         }
     }
 
     func stop() {
         stopping = true
+        endRoutes()
+        wholeMac = false
+        previousChrome = nil
         resetChrome()
         if let proxy, proxy.isRunning { proxy.terminate() }
         proxy = nil
@@ -375,7 +474,7 @@ final class Controller: ObservableObject {
         guard apps.contains(where: { $0 === app }), !app.busy else { return }
         app.busy = true
         defer { app.busy = false }
-        let name = vpn ? state.vpn : "en0"
+        let name = (wholeMac || vpn) ? state.vpn : "en0"
         do {
             guard let nic = try await interfaces().first(where: { $0.name == name }) else {
                 notice = "Нужный интерфейс недоступен. Проверьте Urban VPN и Wi-Fi."

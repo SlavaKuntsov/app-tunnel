@@ -19,20 +19,23 @@ struct Panel: View {
             }
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(model.active ? "Раздельная маршрутизация" : model.session != nil ? "Ожидание macOS или отката…" : state.ready ? "Прокси включён" : "Системные маршруты")
-                        .font(.headline)
-                    Text(state.direct ? "Обычные IPv4-соединения идут через en0." : "Системные маршруты без изменений.")
-                    Text(state.ready ? "SOCKS5  127.0.0.1:19851" : model.chrome == .direct ? "SOCKS5  127.0.0.1:19852" : "SOCKS5 выключен").font(.callout.monospaced()).textSelection(.enabled)
-                    HStack {
-                        if model.session == nil {
-                            Button("Разделить трафик") { model.confirm = true }
-                                .buttonStyle(.borderedProminent).disabled(state.vpn.isEmpty || state.direct)
-                        }
-                        if model.running {
-                            Button("Остановить") { model.stop() }.disabled(model.switching || (model.session != nil && model.proxy == nil))
-                        } else {
-                            Button("Только прокси") { Task { await model.start(split: false) } }.disabled(state.vpn.isEmpty)
-                        }
+                    Text(model.modeTitle).font(.headline)
+                    Text(model.active && !model.wholeMac
+                         ? "Остальные приложения выходят напрямую по IPv4."
+                         : model.session != nil || model.changingMode
+                         ? "Дождитесь смены режима. macOS может запросить права администратора."
+                         : state.vpnDefault ? "Обычные подключения идут через Urban VPN." : "Подключите Urban VPN для выбора режима.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    if state.ready {
+                        Text("SOCKS5  127.0.0.1:19851").font(.callout.monospaced()).textSelection(.enabled)
+                    }
+                    if model.active && !model.wholeMac {
+                        Button("VPN для всего Mac") { Task { await model.useWholeMac() } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.switching || model.changingMode || model.apps.contains { $0.busy })
+                    } else if model.session == nil {
+                        Button("VPN только для выбранных") { Task { await model.start(split: true) } }
+                            .buttonStyle(.borderedProminent).disabled(!model.canStartSelected)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
@@ -40,7 +43,7 @@ struct Panel: View {
                 Image(systemName: "globe").foregroundStyle(.teal).frame(width: 26)
                 VStack(alignment: .leading) {
                     Text("Google Chrome").bold()
-                    Text(model.switching ? "Переключение…" : model.chromeStatus).font(.caption).foregroundStyle(.secondary)
+                    Text(model.wholeMac ? "Через Urban VPN" : model.switching ? "Переключение…" : model.chromeStatus).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if model.chrome == .offline {
@@ -53,7 +56,7 @@ struct Panel: View {
                         Task { await model.selectChrome(enabled ? .vpn : .direct) }
                     })).toggleStyle(.switch).disabled(model.chrome == .blocked)
                 }
-            }.disabled(model.switching)
+            }.disabled(model.switching || model.wholeMac || model.changingMode)
             Divider()
             HStack {
                 Text("Приложения").font(.headline)
@@ -79,7 +82,7 @@ struct Panel: View {
             }
             Divider()
             row("Telegram", icon: "paperplane", online: state.telegram, action: "Настроить", run: model.openTelegram)
-            Text("Запускайте приложения кнопкой ▶. Режим действует на новые соединения. Приложение может игнорировать прокси.")
+            Text(model.wholeMac ? "Индивидуальные настройки временно приостановлены. Переключение действует на новые подключения." : "Запускайте приложения кнопкой ▶. Режим действует на новые соединения. Приложение может игнорировать прокси.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.notice.isEmpty {
                 Text(model.notice).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -91,12 +94,6 @@ struct Panel: View {
             }
         }
         .padding(20).frame(width: 416)
-        .alert("Вывести обычный IPv4-трафик напрямую?", isPresented: $model.confirm) {
-            Button("Отмена", role: .cancel) {}
-            Button("Включить") { Task { await model.start(split: true) } }
-        } message: {
-            Text("До остановки сеанса сайты могут видеть IP провайдера. Это затронет и уже открытые приложения. Через VPN пойдут подключения к локальному прокси. macOS запросит права администратора.")
-        }
     }
 
     private func appRow(_ app: DesktopApp) -> some View {
@@ -118,14 +115,14 @@ struct Panel: View {
             }
             Toggle("VPN", isOn: Binding(get: { app.choice.vpn }, set: { enabled in
                 Task { await model.toggle(app, vpn: enabled) }
-            })).toggleStyle(.switch)
+            })).toggleStyle(.switch).disabled(model.wholeMac)
             Button {
                 model.removeApp(app)
             } label: {
                 Image(systemName: "xmark").frame(width: 20, height: 24)
             }.buttonStyle(.borderless).disabled(app.managed)
                 .help(app.managed ? "Сначала завершите приложение через ⌘Q" : "Убрать из списка")
-        }.disabled(app.busy || (app.server != nil && app.route.isEmpty))
+        }.disabled(model.changingMode || app.busy || (app.server != nil && app.route.isEmpty))
     }
 
     private func row(_ title: String, icon: String, online: Bool, action: String, run: @escaping () -> Void) -> some View {
@@ -168,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             while !Task.isCancelled {
                 await model.refresh()
+                await model.applyDefaultMode()
                 item.button?.contentTintColor = model.active ? .systemGreen : nil
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
