@@ -163,9 +163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         show()
         Task {
+            var pendingChromeVPN = true
             while !Task.isCancelled {
                 await model.refresh()
                 await model.applyDefaultMode()
+                if pendingChromeVPN, model.state.ready, model.chrome != .offline,
+                   model.chrome != .blocked, !model.wholeMac, !model.switching {
+                    pendingChromeVPN = false
+                    await model.selectChrome(.vpn)
+                }
                 item.button?.contentTintColor = model.active ? .systemGreen : nil
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
